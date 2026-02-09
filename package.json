@@ -1,0 +1,22 @@
+{
+  "name": "comfyui-workflow-generator-backend",
+  "version": "1.0.0",
+  "description": "Serverless backend for ComfyUI Workflow Generator - Gemini AI parameter extraction and workflow generation",
+  "private": true,
+  "type": "commonjs",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "dev": "vercel dev",
+    "deploy": "vercel --prod",
+    "install-deps": "npm install"
+  },
+  "dependencies": {
+    "@google/genai": "^1.40.0",
+    "@supabase/supabase-js": "^2.95.0"
+  },
+  "devDependencies": {
+    "vercel": "^37.0.0"
+  }
+}
