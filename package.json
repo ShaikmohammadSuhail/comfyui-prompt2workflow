@@ -8,15 +8,23 @@
     "node": ">=18.0.0"
   },
   "scripts": {
-    "dev": "vercel dev",
+    "dev": "node server.js",
+    "dev:frontend": "cd Frontend && npm run dev",
+    "build:frontend": "cd Frontend && npm run build",
     "deploy": "vercel --prod",
-    "install-deps": "npm install"
+    "install-deps": "npm install",
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:coverage": "jest --coverage"
   },
   "dependencies": {
     "@google/genai": "^1.40.0",
-    "@supabase/supabase-js": "^2.95.0"
+    "@supabase/supabase-js": "^2.95.0",
+    "dotenv": "^17.2.4",
+    "express": "^5.2.1"
   },
   "devDependencies": {
+    "jest": "^30.2.0",
     "vercel": "^37.0.0"
   }
 }

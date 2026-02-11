@@ -1,13 +1,15 @@
 /**
  * POST /api/generate-workflow
  * Main endpoint: extracts parameters from user prompt via Gemini,
- * injects into workflow template, saves to database, returns result
+ * enhances prompt with technical details, injects into template, saves to database, returns result.
  */
 
 const { verifyAuth } = require('../lib/auth');
 const { supabase } = require('../lib/supabase');
 const { extractParams } = require('../lib/gemini');
 const { validateExtractedParams, injectParams } = require('../lib/validate');
+const { enhancePromptText } = require('../lib/enhance');
+const { generateRecommendation } = require('../lib/recommendations');
 
 module.exports = async (req, res) => {
   // Handle CORS preflight
@@ -20,6 +22,7 @@ module.exports = async (req, res) => {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
+  const startTime = Date.now();
   try {
     // 1. Verify authentication
     let user;
@@ -29,9 +32,10 @@ module.exports = async (req, res) => {
       console.error('Auth error:', authError.message);
       return res.status(401).json({ error: authError.message });
     }
+    console.log(`[generate-workflow] Auth verified in ${Date.now() - startTime}ms`);
 
     // 2. Validate request body
-    const { template_id, user_prompt } = req.body;
+    const { template_id, user_prompt, hardware_profile } = req.body;
 
     if (!template_id || typeof template_id !== 'string') {
       return res.status(400).json({ error: 'template_id is required and must be a string' });
@@ -50,26 +54,54 @@ module.exports = async (req, res) => {
       .single();
 
     if (fetchError || !template) {
-      console.error('Template fetch error:', fetchError?.message || 'Not found');
+      console.error('Template fetch error:', fetchError?.message || 'Not found', 'template_id:', template_id);
       return res.status(404).json({ error: 'Workflow template not found or inactive' });
     }
+    console.log(`[generate-workflow] Template fetched: ${template.name} (${template.model_type}) in ${Date.now() - startTime}ms`);
 
-    // 4. Extract parameters using Gemini (with retry and fallback)
-    let extractedParams;
-    try {
-      const rawParams = await extractParams(user_prompt.trim());
-      extractedParams = validateExtractedParams(rawParams);
-      console.log('Parameters extracted and validated:', extractedParams);
-    } catch (geminiError) {
+    // 4. Extract parameters AND enhance prompt in parallel
+    const trimmedPrompt = user_prompt.trim();
+
+    const [extractionResult, enhancementResult] = await Promise.allSettled([
+      (async () => {
+        const rawParams = await extractParams(trimmedPrompt);
+        return validateExtractedParams(rawParams);
+      })(),
+      enhancePromptText(trimmedPrompt, template.model_type),
+    ]);
+
+    // Extraction is critical — fail if it fails
+    if (extractionResult.status === 'rejected') {
+      const geminiError = extractionResult.reason;
       console.error('Gemini extraction error:', geminiError.message);
 
-      // Check for content policy violation
-      if (geminiError.message.includes('content we can\'t process')) {
+      if (geminiError.message.includes('Content policy violation')) {
         return res.status(400).json({ error: geminiError.message });
       }
 
-      // For other errors, this shouldn't happen as extractParams has built-in fallback
       return res.status(500).json({ error: 'Failed to process prompt. Please try again.' });
+    }
+
+    const extractedParams = extractionResult.value;
+    console.log(`[generate-workflow] Params extracted in ${Date.now() - startTime}ms:`, {
+      positiveLength: extractedParams.positive_prompt.length,
+      steps: extractedParams.steps,
+      cfg: extractedParams.cfg_scale,
+    });
+
+    // Enhancement is non-critical — fall back to extractedParams.positive_prompt
+    let enhancedPrompt = extractedParams.positive_prompt;
+    let technicalDetails = {};
+    let enhancementsAdded = [];
+
+    if (enhancementResult.status === 'fulfilled') {
+      const enh = enhancementResult.value;
+      enhancedPrompt = enh.enhanced_prompt || enhancedPrompt;
+      technicalDetails = enh.technical_details || {};
+      enhancementsAdded = enh.enhancements_added || [];
+      console.log('Prompt enhancement successful');
+    } else {
+      console.warn('Prompt enhancement failed, using extraction result:', enhancementResult.reason?.message);
     }
 
     // 5. Inject parameters into template
@@ -88,7 +120,7 @@ module.exports = async (req, res) => {
       .insert({
         user_id: user.id,
         template_id: template.id,
-        user_prompt: user_prompt.trim(),
+        user_prompt: trimmedPrompt,
         extracted_params: extractedParams,
         workflow_json: workflowJson,
         template_name: template.name
@@ -101,15 +133,24 @@ module.exports = async (req, res) => {
       return res.status(500).json({ error: 'Failed to save workflow. Please try again.' });
     }
 
-    // 7. Return success response
-    console.log(`Workflow generated successfully: ${savedWorkflow.id}`);
+    // 7. Generate hardware-based recommendations
+    const recommendation = generateRecommendation(hardware_profile, extractedParams, template.model_type);
+    console.log('Recommendation generated:', recommendation ? 'Yes' : 'No');
+
+    // 8. Return success response
+    console.log(`[generate-workflow] Complete in ${Date.now() - startTime}ms, workflow_id: ${savedWorkflow.id}`);
     return res.status(200).json({
       workflow_id: savedWorkflow.id,
-      workflow_json: workflowJson
+      original_prompt: trimmedPrompt,
+      enhanced_prompt: enhancedPrompt,
+      technical_details: technicalDetails,
+      enhancements_added: enhancementsAdded,
+      extracted_params: extractedParams,
+      workflow_json: workflowJson,
+      recommendation: recommendation
     });
 
   } catch (error) {
-    // Catch-all error handler
     console.error('Unexpected error in generate-workflow:', error);
     return res.status(500).json({ error: 'An unexpected error occurred. Please try again.' });
   }
